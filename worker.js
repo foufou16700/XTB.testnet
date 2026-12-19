@@ -1,7 +1,10 @@
+// Cloudflare Worker for Pi Network Testnet Payments (App & A2U)
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    // إضافة ترويسات CORS للسماح بالطلبات من الواجهة الأمامية
     const corsHeaders = {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -9,89 +12,102 @@ export default {
     };
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders });
+      return new Response(null, { headers: corsHeaders });
     }
 
-    // 1. التحقق من ملكية الدومين عبر validation-key.txt
-    if (url.pathname === "/validation-key.txt") {
-      const fallbackKey = "6015321b5e0e43af1c5baa77b1503a46e0b";
-      const validationKey = env.VALIDATION_KEY || fallbackKey;
+    try {
+      // 1. مسار الموافقة على الدفع (Approve Payment)
+      if (url.pathname === "/api/payments/approve" && request.method === "POST") {
+        const { paymentId } = await request.json();
+        if (!paymentId) {
+          return new Response(JSON.stringify({ error: "Missing paymentId" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
 
-      if (!validationKey) {
-        return new Response("VALIDATION_KEY_NOT_FOUND", {
-          status: 404,
+        const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/approve`, {
+          method: "POST",
           headers: {
-            "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "no-store",
-            ...corsHeaders,
+            "Authorization": `Key ${env.PI_API_KEY}`,
+            "Content-Type": "application/json"
+          }
+        });
+
+        const data = await res.json();
+        return new Response(JSON.stringify(data), {
+          status: res.status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
+      // 2. مسار إكمال الدفع (Complete Payment)
+      if (url.pathname === "/api/payments/complete" && request.method === "POST") {
+        const { paymentId, txid } = await request.json();
+        if (!paymentId || !txid) {
+          return new Response(JSON.stringify({ error: "Missing paymentId or txid" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
+
+        const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
+          method: "POST",
+          headers: {
+            "Authorization": `Key ${env.PI_API_KEY}`,
+            "Content-Type": "application/json"
           },
+          body: JSON.stringify({ txid })
+        });
+
+        const data = await res.json();
+        return new Response(JSON.stringify(data), {
+          status: res.status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
       }
 
-      return new Response(validationKey, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "no-store",
-          ...corsHeaders,
-        },
+      // 3. مسار دفع App-to-User (A2U) لإرسال Pi إلى المستخدم (شرط الـ 5 محافظ)
+      if (url.pathname === "/api/payments/a2u" && request.method === "POST") {
+        const { uid, amount, memo } = await request.json();
+        if (!uid || !amount) {
+          return new Response(JSON.stringify({ error: "Missing uid or amount" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" }
+          });
+        }
+
+        const res = await fetch("https://api.minepi.com/v2/payments", {
+          method: "POST",
+          headers: {
+            "Authorization": `Key ${env.PI_API_KEY}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            payment: {
+              amount: parseFloat(amount),
+              memo: memo || "Testnet Reward",
+              metadata: { type: "a2u_test" },
+              uid: uid
+            }
+          })
+        });
+
+        const data = await res.json();
+        return new Response(JSON.stringify(data), {
+          status: res.status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
+      // إذا لم يطابق أي مسار، قم بتمرير الطلب للملفات الثابتة (index.html)
+      return env.ASSETS ? await env.ASSETS.fetch(request) : new Response("Not Found", { status: 404 });
+
+    } catch (err) {
+      return new Response(JSON.stringify({ error: err.message }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" }
       });
     }
-
-    // 2. الموافقة والإكمال على مدفوعات Pi من الخادم
-    if (url.pathname === "/api/payments/approve" || url.pathname === "/api/payments/complete") {
-      if (request.method !== "POST") {
-        return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
-          status: 405,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
-      }
-
-      if (!env.PI_API_KEY) {
-        return new Response(JSON.stringify({ error: "Missing PI_API_KEY secret" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
-      }
-
-      const body = await request.json().catch(() => ({}));
-      const paymentId = body.paymentId || body.payment_id;
-      const txid = body.txid;
-
-      if (!paymentId) {
-        return new Response(JSON.stringify({ error: "Missing paymentId" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json", ...corsHeaders },
-        });
-      }
-
-      const action = url.pathname.endsWith("/approve") ? "approve" : "complete";
-      const piEndpoint = `https://api.minepi.com/v2/payments/${encodeURIComponent(paymentId)}/${action}`;
-
-      const piResponse = await fetch(piEndpoint, {
-        method: "POST",
-        headers: {
-          "Authorization": `Key ${env.PI_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: action === "complete" ? JSON.stringify({ txid }) : undefined,
-      });
-
-      const responseText = await piResponse.text();
-      return new Response(responseText, {
-        status: piResponse.status,
-        headers: {
-          "Content-Type": "application/json",
-          ...corsHeaders,
-        },
-      });
-    }
-
-    // 3. خدمة الملفات الثابتة (index.html وغيرها)
-    if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
-      return env.ASSETS.fetch(request);
-    }
-
-    return new Response("Not Found", { status: 404, headers: corsHeaders });
-  },
+  }
 };
