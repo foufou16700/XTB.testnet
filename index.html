@@ -194,10 +194,11 @@
           data = JSON.parse(text);
         } catch (_) {}
         if (!res.ok) {
-          throw new Error("HTTP " + res.status + " في " + path + ": " + (typeof data === "string" ? data : JSON.stringify(data)));
+          throw new Error("HTTP " + res.status + ": " + text);
         }
         return data;
       }
+
 
       connectBtn.addEventListener("click", async function () {
         logStatus("جاري محاولة ربط محفظة Pi...");
