@@ -1,7 +1,6 @@
 name = "xtb-testnet"
 main = "worker.js"
-compatibility_date = "2026-01-01"
+compatibility_date = "2024-01-01"
 
-[assets]
-directory = "."
-binding = "ASSETS"
+[vars]
+# لا تضع المفتاح السري هنا! ضعه في لوحة Cloudflare Dashboard تحت Environment Variables باسم PI_API_KEY
