@@ -2,8 +2,29 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204 });
+    }
+
     if (request.method === "POST" && url.pathname === "/api/payments/approve") {
-      const { paymentId } = await request.json();
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response(JSON.stringify({ error: "Invalid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const paymentId = body?.paymentId;
+      if (!paymentId) {
+        return new Response(JSON.stringify({ error: "Missing paymentId" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/approve`, {
         method: "POST",
         headers: {
@@ -11,6 +32,7 @@ export default {
           "Content-Type": "application/json",
         },
       });
+
       return new Response(await res.text(), {
         status: res.status,
         headers: { "Content-Type": "application/json" },
@@ -18,7 +40,24 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/api/payments/complete") {
-      const { paymentId, txid } = await request.json();
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response(JSON.stringify({ error: "Invalid JSON" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      const { paymentId, txid } = body || {};
+      if (!paymentId || !txid) {
+        return new Response(JSON.stringify({ error: "Missing paymentId or txid" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
         method: "POST",
         headers: {
@@ -27,6 +66,7 @@ export default {
         },
         body: JSON.stringify({ txid }),
       });
+
       return new Response(await res.text(), {
         status: res.status,
         headers: { "Content-Type": "application/json" },
