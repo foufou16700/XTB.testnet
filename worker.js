@@ -16,6 +16,16 @@ function jsonResponse(data, status = 200) {
   });
 }
 
+function isAuthorizedAdmin(request, env) {
+  if (!env.ADMIN_SECRET) return false;
+  const xAdminKey = (request.headers.get("X-Admin-Key") || "").trim();
+  const authHeader = (request.headers.get("Authorization") || "").trim();
+  const bearer = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  return xAdminKey === env.ADMIN_SECRET || bearer === env.ADMIN_SECRET;
+}
+
 async function savePioneer(env, record) {
   if (env.PIONEERS_KV) {
     await env.PIONEERS_KV.put(`uid:${record.uid}`, JSON.stringify(record));
@@ -78,8 +88,7 @@ export default {
 
     // عرض قائمة الرواد المسجلين (محمية بمفتاح ADMIN_SECRET)
     if (request.method === "GET" && url.pathname === "/api/admin/pioneers") {
-      const adminKey = request.headers.get("X-Admin-Key");
-      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+      if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
       }
       const pioneers = await listPioneers(env);
@@ -98,6 +107,10 @@ export default {
       const paymentId = body?.paymentId;
       if (!paymentId) {
         return jsonResponse({ error: "Missing paymentId" }, 400);
+      }
+
+      if (!env.PI_API_KEY) {
+        return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
 
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/approve`, {
@@ -129,6 +142,10 @@ export default {
         return jsonResponse({ error: "Missing paymentId or txid" }, 400);
       }
 
+      if (!env.PI_API_KEY) {
+        return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
+      }
+
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
         method: "POST",
         headers: {
@@ -147,8 +164,7 @@ export default {
 
     // 4) A2U: إنشاء معاملة من التطبيق إلى المستخدم (محمية بمفتاح ADMIN_SECRET)
     if (request.method === "POST" && url.pathname === "/api/a2u/create") {
-      const adminKey = request.headers.get("X-Admin-Key");
-      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+      if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
       }
 
@@ -165,6 +181,10 @@ export default {
 
       if (!uid) {
         return jsonResponse({ ok: false, error: "Missing uid" }, 400);
+      }
+
+      if (!env.PI_API_KEY) {
+        return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
 
       const res = await fetch("https://api.minepi.com/v2/payments", {
@@ -192,8 +212,7 @@ export default {
 
     // 5) A2U: إكمال معاملة A2U بعد توفر txid (محمية بمفتاح ADMIN_SECRET)
     if (request.method === "POST" && url.pathname === "/api/a2u/complete") {
-      const adminKey = request.headers.get("X-Admin-Key");
-      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+      if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
       }
 
@@ -207,6 +226,10 @@ export default {
       const { paymentId, txid } = body || {};
       if (!paymentId || !txid) {
         return jsonResponse({ ok: false, error: "Missing paymentId or txid" }, 400);
+      }
+
+      if (!env.PI_API_KEY) {
+        return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
 
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
@@ -225,6 +248,10 @@ export default {
       });
     }
 
-    return env.ASSETS.fetch(request);
+    if (env.ASSETS?.fetch) {
+      return env.ASSETS.fetch(request);
+    }
+
+    return jsonResponse({ ok: false, error: "Not Found", path: url.pathname }, 404);
   },
 };
