@@ -235,7 +235,7 @@
         }
         if (!sdkReady) initPi();
         try {
-          const auth = await window.Pi.authenticate(["username", "payments"], onIncompletePaymentFound);
+          const auth = await window.Pi.authenticate(["username", "payments","wallet adress"], onIncompletePaymentFound);
           currentUser = auth && auth.user ? auth.user : null;
           const username = currentUser && currentUser.username ? currentUser.username : "";
           const uid = currentUser && currentUser.uid ? currentUser.uid : "";
