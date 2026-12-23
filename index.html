@@ -102,6 +102,22 @@
       padding: 14px;
       font-size: 14px;
     }
+    .legal-links {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid #334155;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 14px;
+    }
+    .legal-links a {
+      color: #38bdf8;
+      text-decoration: none;
+    }
+    .legal-links a:hover {
+      text-decoration: underline;
+    }
   </style>
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
 </head>
@@ -133,7 +149,7 @@
     </div>
 
     <div class="actions">
-      <button type="button" class="btn-primary" id="connectBtn">ربط محفظة Pi</button>
+      <button type="button" class="btn-primary" id="connectBtn">ربط محفظة Pi وتسجيل UID</button>
       <button type="button" class="btn-secondary" id="payBtn">تجربة دفع 0.01 Pi</button>
       <button type="button" class="btn-primary" id="marketsBtn">الأسواق</button>
     </div>
@@ -146,16 +162,28 @@
       • PI / USD — وضع محاكاة<br />
       • PI / EUR — وضع محاكاة
     </div>
+
+    <div class="legal-links">
+      <a id="privacyLink" href="https://foufou16700.github.io/XTB.testnet/privacy.html" target="_blank" rel="noopener noreferrer">سياسة الخصوصية</a>
+      <a id="termsLink" href="https://foufou16700.github.io/XTB.testnet/terms.html" target="_blank" rel="noopener noreferrer">شروط الاستخدام</a>
+    </div>
   </div>
 
   <script>
     (function () {
+      const WORKER_BASE_URL = "https://xtb-testnet.amine-ahmed16700.workers.dev";
+      const PRIVACY_URL = "https://foufou16700.github.io/XTB.testnet/privacy.html";
+      const TERMS_URL = "https://foufou16700.github.io/XTB.testnet/terms.html";
+
       const statusBox = document.getElementById("statusBox");
       const accountName = document.getElementById("accountName");
       const marketsBox = document.getElementById("marketsBox");
       const connectBtn = document.getElementById("connectBtn");
       const payBtn = document.getElementById("payBtn");
       const marketsBtn = document.getElementById("marketsBtn");
+
+      document.getElementById("privacyLink").href = PRIVACY_URL;
+      document.getElementById("termsLink").href = TERMS_URL;
 
       let currentUser = null;
       let sdkReady = false;
@@ -172,7 +200,7 @@
         try {
           window.Pi.init({ version: "2.0", sandbox: true });
           sdkReady = true;
-          logStatus("تم تهيئة Pi SDK (Testnet / sandbox: true). اضغط ربط محفظة Pi.");
+          logStatus("تم تهيئة Pi SDK (Testnet / sandbox: true). اضغط ربط محفظة Pi وتسجيل UID.");
         } catch (err) {
           logStatus("خطأ في تهيئة Pi SDK: " + (err && err.message ? err.message : String(err)));
         }
@@ -182,8 +210,8 @@
         logStatus("تم العثور على معاملة غير مكتملة: " + (payment && payment.identifier ? payment.identifier : "غير معروف"));
       }
 
-      async function postJson(path, payload) {
-        const res = await fetch(path, {
+      async function postJson(url, payload) {
+        const res = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload || {})
@@ -199,7 +227,6 @@
         return data;
       }
 
-
       connectBtn.addEventListener("click", async function () {
         logStatus("جاري محاولة ربط محفظة Pi...");
         if (!window.Pi) {
@@ -210,12 +237,18 @@
         try {
           const auth = await window.Pi.authenticate(["username", "payments"], onIncompletePaymentFound);
           currentUser = auth && auth.user ? auth.user : null;
-          if (currentUser && currentUser.username) {
-            accountName.textContent = currentUser.username;
-            logStatus("تم ربط المحفظة بنجاح: @" + currentUser.username);
-          } else {
-            logStatus("تمت المصادقة بنجاح.");
+          const username = currentUser && currentUser.username ? currentUser.username : "";
+          const uid = currentUser && currentUser.uid ? currentUser.uid : "";
+
+          if (username) accountName.textContent = username;
+
+          let regInfo = "";
+          if (uid) {
+            const regRes = await postJson(`${WORKER_BASE_URL}/register-uid`, { uid, username });
+            regInfo = "\nتم تسجيل UID في الخادم: " + JSON.stringify(regRes);
           }
+
+          logStatus(`تم ربط المحفظة بنجاح: @${username || "مستخدم"}\nUID: ${uid || "غير متوفر"}${regInfo}`);
         } catch (err) {
           logStatus("فشل ربط المحفظة: " + (err && err.message ? err.message : String(err)));
         }
@@ -238,12 +271,12 @@
             {
               onReadyForServerApproval: async function (paymentId) {
                 logStatus("إرسال طلب approve للخادم... ID: " + paymentId);
-                await postJson("/api/payments/approve", { paymentId: paymentId });
+                await postJson(`${WORKER_BASE_URL}/api/payments/approve`, { paymentId: paymentId });
                 logStatus("تمت الموافقة (approve) على ID: " + paymentId);
               },
               onReadyForServerCompletion: async function (paymentId, txid) {
                 logStatus("إرسال طلب complete للخادم... TXID: " + txid);
-                await postJson("/api/payments/complete", { paymentId: paymentId, txid: txid });
+                await postJson(`${WORKER_BASE_URL}/api/payments/complete`, { paymentId: paymentId, txid: txid });
                 logStatus("اكتملت المعاملة التجريبية بنجاح! TXID: " + txid);
               },
               onCancel: function (paymentId) {
