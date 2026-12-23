@@ -1,28 +1,103 @@
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Key",
+};
+
+const memoryUsers = new Map();
+
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+async function savePioneer(env, record) {
+  if (env.PIONEERS_KV) {
+    await env.PIONEERS_KV.put(`uid:${record.uid}`, JSON.stringify(record));
+    return;
+  }
+  memoryUsers.set(record.uid, record);
+}
+
+async function listPioneers(env) {
+  if (env.PIONEERS_KV) {
+    const list = await env.PIONEERS_KV.list({ prefix: "uid:" });
+    const items = [];
+    for (const key of list.keys) {
+      const raw = await env.PIONEERS_KV.get(key.name);
+      if (raw) items.push(JSON.parse(raw));
+    }
+    return items;
+  }
+  return Array.from(memoryUsers.values());
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    // 1) تسجيل UID للرواد أثناء اختبار Testnet
+    if (request.method === "POST" && url.pathname === "/register-uid") {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+
+      const uid = String(body?.uid || "").trim();
+      const username = String(body?.username || "").trim();
+      if (!uid) {
+        return jsonResponse({ ok: false, error: "Missing uid" }, 400);
+      }
+
+      const record = {
+        uid,
+        username,
+        updatedAt: new Date().toISOString(),
+      };
+      await savePioneer(env, record);
+
+      const all = await listPioneers(env);
+      return jsonResponse({
+        ok: true,
+        uid,
+        username,
+        totalUniqueUids: all.length,
+      });
+    }
+
+    // عرض قائمة الرواد المسجلين (محمية بمفتاح ADMIN_SECRET)
+    if (request.method === "GET" && url.pathname === "/api/admin/pioneers") {
+      const adminKey = request.headers.get("X-Admin-Key");
+      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+      const pioneers = await listPioneers(env);
+      return jsonResponse({ ok: true, count: pioneers.length, pioneers });
+    }
+
+    // 2) U2A: موافقة الخادم على الدفعة
     if (request.method === "POST" && url.pathname === "/api/payments/approve") {
       let body;
       try {
         body = await request.json();
       } catch {
-        return new Response(JSON.stringify({ error: "Invalid JSON" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
+        return jsonResponse({ error: "Invalid JSON" }, 400);
       }
 
       const paymentId = body?.paymentId;
       if (!paymentId) {
-        return new Response(JSON.stringify({ error: "Missing paymentId" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
+        return jsonResponse({ error: "Missing paymentId" }, 400);
       }
 
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/approve`, {
@@ -33,29 +108,25 @@ export default {
         },
       });
 
-      return new Response(await res.text(), {
+      const text = await res.text();
+      return new Response(text, {
         status: res.status,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
       });
     }
 
+    // 3) U2A: إكمال الخادم للدفعة
     if (request.method === "POST" && url.pathname === "/api/payments/complete") {
       let body;
       try {
         body = await request.json();
       } catch {
-        return new Response(JSON.stringify({ error: "Invalid JSON" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
+        return jsonResponse({ error: "Invalid JSON" }, 400);
       }
 
       const { paymentId, txid } = body || {};
       if (!paymentId || !txid) {
-        return new Response(JSON.stringify({ error: "Missing paymentId or txid" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json" },
-        });
+        return jsonResponse({ error: "Missing paymentId or txid" }, 400);
       }
 
       const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
@@ -67,9 +138,90 @@ export default {
         body: JSON.stringify({ txid }),
       });
 
-      return new Response(await res.text(), {
+      const text = await res.text();
+      return new Response(text, {
         status: res.status,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // 4) A2U: إنشاء معاملة من التطبيق إلى المستخدم (محمية بمفتاح ADMIN_SECRET)
+    if (request.method === "POST" && url.pathname === "/api/a2u/create") {
+      const adminKey = request.headers.get("X-Admin-Key");
+      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+
+      const uid = String(body?.uid || "").trim();
+      const amount = Number(body?.amount ?? 0.01);
+      const memo = String(body?.memo || "XTB Testnet A2U reward");
+
+      if (!uid) {
+        return jsonResponse({ ok: false, error: "Missing uid" }, 400);
+      }
+
+      const res = await fetch("https://api.minepi.com/v2/payments", {
+        method: "POST",
+        headers: {
+          Authorization: `Key ${env.PI_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          payment: {
+            amount,
+            memo,
+            metadata: { app: "XTB.testnet", env: "sandbox", type: "a2u" },
+            uid,
+          },
+        }),
+      });
+
+      const text = await res.text();
+      return new Response(text, {
+        status: res.status,
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // 5) A2U: إكمال معاملة A2U بعد توفر txid (محمية بمفتاح ADMIN_SECRET)
+    if (request.method === "POST" && url.pathname === "/api/a2u/complete") {
+      const adminKey = request.headers.get("X-Admin-Key");
+      if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+
+      const { paymentId, txid } = body || {};
+      if (!paymentId || !txid) {
+        return jsonResponse({ ok: false, error: "Missing paymentId or txid" }, 400);
+      }
+
+      const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/complete`, {
+        method: "POST",
+        headers: {
+          Authorization: `Key ${env.PI_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ txid }),
+      });
+
+      const text = await res.text();
+      return new Response(text, {
+        status: res.status,
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
       });
     }
 
