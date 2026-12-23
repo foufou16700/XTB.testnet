@@ -55,6 +55,16 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    // فحص سريع للتحقق من وصول الطلب إلى النسخة الجديدة
+    if (request.method === "GET" && url.pathname === "/health") {
+      return jsonResponse({
+        ok: true,
+        service: "xtb-testnet",
+        hasAdminSecret: Boolean(env.ADMIN_SECRET),
+        hasPiApiKey: Boolean(env.PI_API_KEY),
+      });
+    }
+
     // 1) تسجيل UID للرواد أثناء اختبار Testnet
     if (request.method === "POST" && url.pathname === "/register-uid") {
       let body;
