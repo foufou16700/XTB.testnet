@@ -47,6 +47,25 @@ async function listPioneers(env) {
   return Array.from(memoryUsers.values());
 }
 
+async function saveU2aPayment(env, paymentId, payload) {
+  if (!env.PIONEERS_KV) return;
+  await env.PIONEERS_KV.put(`u2a:${paymentId}`, JSON.stringify(payload));
+  if (payload.uid) {
+    await env.PIONEERS_KV.put(`paid_uid:${payload.uid}`, JSON.stringify(payload));
+  }
+}
+
+async function listPaidPioneers(env) {
+  if (!env.PIONEERS_KV) return [];
+  const list = await env.PIONEERS_KV.list({ prefix: "paid_uid:" });
+  const items = [];
+  for (const key of list.keys) {
+    const raw = await env.PIONEERS_KV.get(key.name);
+    if (raw) items.push(JSON.parse(raw));
+  }
+  return items;
+}
+
 async function saveA2uPayment(env, paymentId, payload) {
   if (env.PIONEERS_KV) {
     await env.PIONEERS_KV.put(`a2u:${paymentId}`, JSON.stringify(payload));
@@ -102,13 +121,20 @@ export default {
       });
     }
 
-    // عرض قائمة الرواد المسجلين (محمية بمفتاح ADMIN_SECRET)
+    // عرض قائمة الرواد المسجلين والذين أتموا الدفع (محمية بمفتاح ADMIN_SECRET)
     if (request.method === "GET" && url.pathname === "/api/admin/pioneers") {
       if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
       }
       const pioneers = await listPioneers(env);
-      return jsonResponse({ ok: true, count: pioneers.length, pioneers });
+      const paidPioneers = await listPaidPioneers(env);
+      return jsonResponse({
+        ok: true,
+        count: pioneers.length,
+        paidCount: paidPioneers.length,
+        pioneers,
+        paidPioneers,
+      });
     }
 
     // 2) U2A: موافقة الخادم على الدفعة
@@ -143,7 +169,7 @@ export default {
       });
     }
 
-    // 3) U2A: إكمال الخادم للدفعة
+    // 3) U2A: إكمال الخادم للدفعة + حفظ التوثيق في KV
     if (request.method === "POST" && url.pathname === "/api/payments/complete") {
       let body;
       try {
@@ -152,7 +178,7 @@ export default {
         return jsonResponse({ error: "Invalid JSON" }, 400);
       }
 
-      const { paymentId, txid } = body || {};
+      const { paymentId, txid, uid, username, amount } = body || {};
       if (!paymentId || !txid) {
         return jsonResponse({ error: "Missing paymentId or txid" }, 400);
       }
@@ -170,6 +196,18 @@ export default {
       });
 
       const text = await res.text();
+      if (res.ok) {
+        await saveU2aPayment(env, paymentId, {
+          paymentId,
+          txid,
+          uid: uid ? String(uid).trim() : "",
+          username: username ? String(username).trim() : "",
+          amount: amount ?? 0.01,
+          status: "completed",
+          completedAt: new Date().toISOString(),
+        });
+      }
+
       return new Response(text, {
         status: res.status,
         headers: { "Content-Type": "application/json", ...CORS_HEADERS },
