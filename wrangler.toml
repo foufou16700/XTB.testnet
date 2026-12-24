@@ -7,6 +7,3 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*", "/health", "/register-uid"]
 
-[[kv_namespaces]]
-binding = "PIONEERS_KV"
-id = "YOUR_ACTUAL_KV_NAMESPACE_ID"
