@@ -9,4 +9,4 @@ run_worker_first = ["/api/*", "/health", "/register-uid"]
 
 [[kv_namespaces]]
 binding = "PIONEERS_KV"
-id = "PUT_YOUR_KV_NAMESPACE_ID_HERE"
+id = "YOUR_ACTUAL_KV_NAMESPACE_ID"
