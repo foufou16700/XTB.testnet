@@ -46,8 +46,17 @@
       if (statusEl) statusEl.textContent = "الحالة: " + msg;
     }
 
-    if (window.Pi) {
-      window.Pi.init({ version: "2.0", sandbox: true });
+    window.addEventListener("error", (ev) => {
+      setStatus("خطأ في الصفحة: " + (ev.message || "غير معروف"));
+    });
+
+    const sdkReady = Boolean(window.Pi);
+    if (sdkReady) {
+      try {
+        window.Pi.init({ version: "2.0", sandbox: true });
+      } catch (e) {
+        setStatus("فشل تهيئة Pi SDK: " + (e?.message || e));
+      }
     } else {
       setStatus("Pi SDK غير محمّل هنا (افتح الرابط من Pi Browser)");
     }
@@ -71,7 +80,7 @@
     }
 
     async function onIncompletePaymentFound(payment) {
-      const txid = payment.transaction?.txid || "";
+      const txid = payment?.transaction?.txid || "";
       setStatus("تم رصد دفعة معلقة: " + payment.identifier);
       if (!txid) {
         setStatus("دفعة معلقة بلا txid (غالبًا A2U غير مكتملة): " + payment.identifier);
@@ -91,9 +100,10 @@
         setStatus("افتح التطبيق من Pi Browser لتسجيل الدخول");
         return;
       }
+      setStatus("جاري فتح نافذة صلاحيات Pi...");
       try {
         const auth = await window.Pi.authenticate(
-          ["username", "payments", "wallet_address"],
+          ["username", "payments"],
           onIncompletePaymentFound
         );
         currentUser = auth.user;
@@ -102,7 +112,7 @@
         setStatus(`تم الدخول ومنح الصلاحيات: ${currentUser.username}`);
         await registerUserOnWorker(currentUser);
       } catch (err) {
-        setStatus("فشل الدخول: " + (err?.message || err));
+        setStatus("فشل الدخول: " + (err?.message || JSON.stringify(err) || err));
       }
     });
 
@@ -121,6 +131,7 @@
         return;
       }
       try {
+        setStatus("جاري إنشاء طلب الدفع...");
         await window.Pi.createPayment(
           { amount: 0.01, memo: "XTB Testnet U2A check", metadata: { uid: currentUser.uid } },
           {
@@ -134,9 +145,9 @@
               const text = await res.text();
               if (!res.ok) {
                 setStatus(`فشل approve (${res.status}): ${text}`);
-                return;
+              } else {
+                setStatus("تمت الموافقة (approve): " + paymentId);
               }
-              setStatus("تمت الموافقة (approve): " + paymentId);
             },
             onReadyForServerCompletion: async (paymentId, txid) => {
               setStatus("إرسال complete: " + txid);
@@ -148,8 +159,22 @@
               const text = await res.text();
               if (!res.ok) {
                 setStatus(`فشل complete (${res.status}): ${text}`);
-                return;
+              } else {
+                setStatus("اكتملت الدفعة (complete) بنجاح");
               }
-              setStatus("اكتملت الدفعة (complete)");
             },
-            onCancel
+            onCancel: (paymentId) => {
+              setStatus("تم إلغاء الدفع: " + paymentId);
+            },
+            onError: (error, payment) => {
+              setStatus("خطأ في الدفع: " + (error?.message || JSON.stringify(error) || error) + (payment?.identifier ? ` (${payment.identifier})` : ""));
+            }
+          }
+        );
+      } catch (err) {
+        setStatus("فشل بدء الدفع: " + (err?.message || JSON.stringify(err) || err));
+      }
+    });
+  </script>
+</body>
+</html>
