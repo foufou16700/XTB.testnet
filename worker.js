@@ -47,6 +47,12 @@ async function listPioneers(env) {
   return Array.from(memoryUsers.values());
 }
 
+async function saveA2uPayment(env, paymentId, payload) {
+  if (env.PIONEERS_KV) {
+    await env.PIONEERS_KV.put(`a2u:${paymentId}`, JSON.stringify(payload));
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -55,13 +61,13 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    // فحص سريع للتحقق من وصول الطلب إلى النسخة الجديدة
     if (request.method === "GET" && url.pathname === "/health") {
       return jsonResponse({
         ok: true,
         service: "xtb-testnet",
         hasAdminSecret: Boolean(env.ADMIN_SECRET),
         hasPiApiKey: Boolean(env.PI_API_KEY),
+        hasKv: Boolean(env.PIONEERS_KV),
       });
     }
 
@@ -118,7 +124,6 @@ export default {
       if (!paymentId) {
         return jsonResponse({ error: "Missing paymentId" }, 400);
       }
-
       if (!env.PI_API_KEY) {
         return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
@@ -151,7 +156,6 @@ export default {
       if (!paymentId || !txid) {
         return jsonResponse({ error: "Missing paymentId or txid" }, 400);
       }
-
       if (!env.PI_API_KEY) {
         return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
@@ -172,7 +176,7 @@ export default {
       });
     }
 
-    // 4) A2U: إنشاء معاملة من التطبيق إلى المستخدم (محمية بمفتاح ADMIN_SECRET)
+    // 4) A2U: إنشاء معاملة من التطبيق إلى المستخدم
     if (request.method === "POST" && url.pathname === "/api/a2u/create") {
       if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
@@ -192,7 +196,6 @@ export default {
       if (!uid) {
         return jsonResponse({ ok: false, error: "Missing uid" }, 400);
       }
-
       if (!env.PI_API_KEY) {
         return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
@@ -214,13 +217,72 @@ export default {
       });
 
       const text = await res.text();
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed?.identifier) {
+          await saveA2uPayment(env, parsed.identifier, {
+            identifier: parsed.identifier,
+            uid,
+            amount,
+            createdAt: new Date().toISOString(),
+            status: "created",
+          });
+        }
+      } catch {
+        // تجاهل خطأ التحليل إن لم يكن JSON
+      }
+
       return new Response(text, {
         status: res.status,
         headers: { "Content-Type": "application/json", ...CORS_HEADERS },
       });
     }
 
-    // 5) A2U: إكمال معاملة A2U بعد توفر txid (محمية بمفتاح ADMIN_SECRET)
+    // 5) A2U: تسجيل/إرسال txid بعد تنفيذ التحويل على شبكة Testnet
+    if (request.method === "POST" && url.pathname === "/api/a2u/submit") {
+      if (!isAuthorizedAdmin(request, env)) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+      }
+
+      const { paymentId, txid } = body || {};
+      if (!paymentId || !txid) {
+        return jsonResponse({ ok: false, error: "Missing paymentId or txid" }, 400);
+      }
+      if (!env.PI_API_KEY) {
+        return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
+      }
+
+      const res = await fetch(`https://api.minepi.com/v2/payments/${paymentId}/submit`, {
+        method: "POST",
+        headers: {
+          Authorization: `Key ${env.PI_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ txid }),
+      });
+
+      const text = await res.text();
+      await saveA2uPayment(env, paymentId, {
+        identifier: paymentId,
+        txid,
+        submittedAt: new Date().toISOString(),
+        status: res.ok ? "submitted" : "submit_failed",
+      });
+
+      return new Response(text, {
+        status: res.status,
+        headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+      });
+    }
+
+    // 6) A2U: إكمال معاملة A2U بعد توفر txid
     if (request.method === "POST" && url.pathname === "/api/a2u/complete") {
       if (!isAuthorizedAdmin(request, env)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
@@ -237,7 +299,6 @@ export default {
       if (!paymentId || !txid) {
         return jsonResponse({ ok: false, error: "Missing paymentId or txid" }, 400);
       }
-
       if (!env.PI_API_KEY) {
         return jsonResponse({ ok: false, error: "Missing PI_API_KEY secret" }, 500);
       }
@@ -252,6 +313,13 @@ export default {
       });
 
       const text = await res.text();
+      await saveA2uPayment(env, paymentId, {
+        identifier: paymentId,
+        txid,
+        completedAt: new Date().toISOString(),
+        status: res.ok ? "completed" : "complete_failed",
+      });
+
       return new Response(text, {
         status: res.status,
         headers: { "Content-Type": "application/json", ...CORS_HEADERS },
