@@ -89,7 +89,13 @@
       const res = await fetch(`${WORKER_URL}/api/payments/complete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paymentId: payment.identifier, txid })
+        body: JSON.stringify({
+          paymentId: payment.identifier,
+          txid,
+          uid: currentUser?.uid,
+          username: currentUser?.username,
+          amount: 0.01
+        })
       });
       const text = await res.text();
       setStatus(res.ok ? `تم إكمال الدفعة المعلقة: ${text}` : `فشل إكمال المعلقة (${res.status}): ${text}`);
@@ -154,7 +160,13 @@
               const res = await fetch(`${WORKER_URL}/api/payments/complete`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ paymentId, txid })
+                body: JSON.stringify({
+                  paymentId,
+                  txid,
+                  uid: currentUser?.uid,
+                  username: currentUser?.username,
+                  amount: 0.01
+                })
               });
               const text = await res.text();
               if (!res.ok) {
