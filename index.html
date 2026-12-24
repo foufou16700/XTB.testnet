@@ -54,16 +54,16 @@
 
     async function registerUserOnWorker(user) {
       try {
-        const res = await fetch(`${WORKER_URL}/api/pioneers/register`, {
+        const res = await fetch(`${WORKER_URL}/register-uid`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ uid: user.uid, username: user.username })
         });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setStatus(`تم الدخول (${user.username}) لكن تسجيل UID رجّع ${res.status}`);
+          setStatus(`تم الدخول (${user.username}) لكن تسجيل UID رجّع ${res.status}: ${JSON.stringify(data)}`);
           return;
         }
-        const data = await res.json().catch(() => ({}));
         setStatus(`تم الربط وتسجيل UID: ${JSON.stringify(data)}`);
       } catch (e) {
         setStatus(`تم الدخول لكن تعذر تسجيل UID في الخادم: ${e?.message || e}`);
@@ -71,15 +71,19 @@
     }
 
     async function onIncompletePaymentFound(payment) {
-      setStatus("معالجة دفعة معلقة: " + payment.identifier);
-      await fetch(`${WORKER_URL}/api/payments/complete`, {
+      const txid = payment.transaction?.txid || "";
+      setStatus("تم رصد دفعة معلقة: " + payment.identifier);
+      if (!txid) {
+        setStatus("دفعة معلقة بلا txid (غالبًا A2U غير مكتملة): " + payment.identifier);
+        return;
+      }
+      const res = await fetch(`${WORKER_URL}/api/payments/complete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          paymentId: payment.identifier,
-          txid: payment.transaction?.txid || ""
-        })
+        body: JSON.stringify({ paymentId: payment.identifier, txid })
       });
+      const text = await res.text();
+      setStatus(res.ok ? `تم إكمال الدفعة المعلقة: ${text}` : `فشل إكمال المعلقة (${res.status}): ${text}`);
     }
 
     document.getElementById("loginBtn")?.addEventListener("click", async () => {
@@ -122,29 +126,30 @@
           {
             onReadyForServerApproval: async (paymentId) => {
               setStatus("إرسال approve: " + paymentId);
-              await fetch(`${WORKER_URL}/api/payments/approve`, {
+              const res = await fetch(`${WORKER_URL}/api/payments/approve`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ paymentId })
               });
+              const text = await res.text();
+              if (!res.ok) {
+                setStatus(`فشل approve (${res.status}): ${text}`);
+                return;
+              }
+              setStatus("تمت الموافقة (approve): " + paymentId);
             },
             onReadyForServerCompletion: async (paymentId, txid) => {
               setStatus("إرسال complete: " + txid);
-              await fetch(`${WORKER_URL}/api/payments/complete`, {
+              const res = await fetch(`${WORKER_URL}/api/payments/complete`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ paymentId, txid })
               });
+              const text = await res.text();
+              if (!res.ok) {
+                setStatus(`فشل complete (${res.status}): ${text}`);
+                return;
+              }
               setStatus("اكتملت الدفعة (complete)");
             },
-            onCancel: () => setStatus("تم إلغاء الدفع"),
-            onError: (err) => setStatus("خطأ في الدفع: " + (err?.message || err))
-          }
-        );
-      } catch (err) {
-        setStatus("تعذر بدء الدفع: " + (err?.message || err));
-      }
-    });
-  </script>
-</body>
-</html>
+            onCancel
