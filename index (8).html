@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XTB Testnet</title>
+<script src="https://sdk.minepi.com/pi-sdk.js"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:20px;max-width:480px;margin:auto}
+button{width:100%;padding:14px;margin:6px 0;font:inherit;font-weight:600;border:0;border-radius:10px;color:#fff;background:#2563eb}
+#login{background:#f59e0b;color:#111}#claim{background:#16a34a}button:disabled{opacity:.5}
+pre{background:#020617;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-word}
+</style>
+</head>
+<body>
+<h3>XTB Testnet</h3>
+<button id="login">1. ربط محفظة Pi</button>
+<button id="claim" disabled>2. استلم 0.01 Test-Pi</button>
+<button id="pay" disabled>دفع تجريبي 0.01 Test-Pi</button>
+<pre id="log">افتح الصفحة من Pi Browser.</pre>
+<script>
+const $ = id => document.getElementById(id);
+const log = t => $("log").textContent = t;
+let auth;
+if (window.Pi) Pi.init({ version: "2.0", sandbox: true });
+async function post(url, body) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+  return data;
+}
+$("login").onclick = async () => {
+  try {
+    log("جارٍ الربط...");
+    auth = await Pi.authenticate(["username", "payments", "wallet_address"], p => {
+      if (p.transaction && p.transaction.txid) post("/api/payments/complete", { paymentId: p.identifier, txid: p.transaction.txid }).catch(e => log(e.message));
+    });
+    await post("/register-uid", { uid: auth.user.uid, username: auth.user.username });
+    $("claim").disabled = $("pay").disabled = false;
+    log("تم الربط: @" + auth.user.username);
+  } catch (e) { log("فشل الربط: " + (e.message || e)); }
+};
+$("claim").onclick = async () => {
+  $("claim").disabled = true;
+  log("جارٍ الإرسال... انتظر");
+  try {
+    const r = await post("/api/a2u/claim", { accessToken: auth.accessToken });
+    log((r.already ? "استلمت من قبل." : "تم الإرسال إلى محفظتك.") + "\nعدد المستلمين: " + r.recipients + " من 5");
+  } catch (e) {
+    log("فشل الإرسال: " + e.message);
+    $("claim").disabled = false;
+  }
+};
+$("pay").onclick = () => Pi.createPayment(
+  { amount: 0.01, memo: "XTB Testnet U2A", metadata: { uid: auth.user.uid } },
+  {
+    onReadyForServerApproval: id => post("/api/payments/approve", { paymentId: id }).catch(e => log(e.message)),
+    onReadyForServerCompletion: (id, txid) => post("/api/payments/complete", { paymentId: id, txid }).then(() => log("اكتمل الدفع")).catch(e => log(e.message)),
+    onCancel: () => log("أُلغي الدفع"),
+    onError: e => log("خطأ: " + (e.message || e))
+  });
+</script>
+</body>
+</html>
