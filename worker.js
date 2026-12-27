@@ -1,305 +1,134 @@
-const SERVICE_NAME = "XTB.testnet";
-const TEST_AMOUNT = "0.01";
-const VALIDATION_KEY = "PUT_XTB_VALIDATION_KEY_HERE";
+const AMOUNT = 0.01, MAX_RECIPIENTS = 20;
+const PI = "https://api.minepi.com/v2";
+const HORIZON = "https://api.testnet.minepi.com";
+const PASSPHRASE = "Pi Testnet";
 
-function corsHeaders(request) {
-  const origin = request.headers.get("Origin") || "*";
-  return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Admin-Key",
-    "Access-Control-Max-Age": "86400",
-    "Vary": "Origin",
-  };
-}
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const enc = new TextEncoder();
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b; };
+const u64 = n => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n)); return b; };
+const vbytes = b => cat(u32(b.length), b, new Uint8Array((4 - (b.length % 4)) % 4));
+const b64 = b => btoa(String.fromCharCode(...b));
+const sha = async b => new Uint8Array(await crypto.subtle.digest("SHA-256", b));
 
-function jsonResponse(request, data, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      ...corsHeaders(request),
-    },
-  });
-}
-
-function textResponse(request, text, status = 200) {
-  return new Response(text, {
-    status,
-    headers: {
-      "content-type": "text/plain; charset=utf-8",
-      "cache-control": "no-store",
-      ...corsHeaders(request),
-    },
-  });
-}
-
-function htmlResponse(request, html, status = 200) {
-  return new Response(html, {
-    status,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      ...corsHeaders(request),
-    },
-  });
-}
-
-async function callPiApi(env, path, method = "POST", body = null) {
-  if (!env.PI_API_KEY) {
-    throw new Error("PI_API_KEY secret is missing");
+function decodeKey(s) {
+  let bits = 0, val = 0; const out = [];
+  for (const c of s) {
+    const i = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c);
+    if (i < 0) throw new Error("Invalid wallet key");
+    val = ((val << 5) | i) & 0xffff; bits += 5;
+    if (bits >= 8) { out.push((val >> (bits - 8)) & 255); bits -= 8; }
   }
-  const res = await fetch(`https://api.minepi.com/v2${path}`, {
-    method,
-    headers: {
-      Authorization: `Key ${env.PI_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const raw = await res.text();
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    data = { raw };
-  }
+  return new Uint8Array(out.slice(1, 33));
+}
+
+async function loadWallet(seed) {
+  const s = (seed || "").trim();
+  if (!/^S[A-Z2-7]{55}$/.test(s)) throw new Error("WALLET_PRIVATE_SEED is missing or wrong");
+  const pkcs8 = cat(new Uint8Array([48,46,2,1,0,48,5,6,3,43,101,112,4,34,4,32]), decodeKey(s));
+  const key = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+  const x = (await crypto.subtle.exportKey("jwk", key)).x.replace(/-/g, "+").replace(/_/g, "/");
+  return { key, pub: Uint8Array.from(atob(x), c => c.charCodeAt(0)) };
+}
+
+export async function buildTx({ wallet, to, sequence, fee, memo, maxTime }) {
+  const account = k => cat(u32(0), k);
+  const tx = cat(
+    account(wallet.pub), u32(fee), u64(sequence),
+    u32(1), u64(0), u64(maxTime),
+    u32(1), vbytes(enc.encode(memo)),
+    u32(1), u32(0), u32(1), account(decodeKey(to)), u32(0), u64(Math.round(AMOUNT * 1e7)),
+    u32(0)
+  );
+  const hash = await sha(cat(await sha(enc.encode(PASSPHRASE)), u32(2), tx));
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, wallet.key, hash));
+  const xdr = b64(cat(u32(2), tx, u32(1), wallet.pub.slice(28), vbytes(sig)));
+  return { xdr, txid: [...hash].map(x => x.toString(16).padStart(2, "0")).join("") };
+}
+
+async function pi(env, path, method = "GET", body) {
+  const res = await fetch(PI + path, { method, headers: { Authorization: `Key ${env.PI_API_KEY}`, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Pi ${res.status}: ${JSON.stringify(data)}`);
+  return data;
+}
+
+async function horizon(path, init) {
+  const res = await fetch(HORIZON + path, init);
+  const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };
 }
 
-async function saveKvRecord(env, key, value) {
-  if (!env.XTB_KV) return false;
-  await env.XTB_KV.put(key, JSON.stringify(value));
-  return true;
+async function send(env, kv, payment) {
+  const id = payment.identifier;
+  let txid = payment.transaction?.txid || await kv.get(`tx:${id}`);
+  const onChain = txid && (await horizon(`/transactions/${txid}`)).ok;
+  if (!payment.transaction?.txid && !onChain) {
+    const wallet = await loadWallet(env.WALLET_PRIVATE_SEED);
+    if (decodeKey(payment.from_address).join() !== wallet.pub.join()) throw new Error("WALLET_PRIVATE_SEED does not match the app wallet");
+    const acc = await horizon(`/accounts/${payment.from_address}`);
+    if (!acc.ok) throw new Error("App wallet not found on Testnet");
+    const last = await horizon("/ledgers?order=desc&limit=1");
+    const fee = last.data?._embedded?.records?.[0]?.base_fee_in_stroops || 100000;
+    const tx = await buildTx({ wallet, to: payment.to_address, sequence: BigInt(acc.data.sequence) + 1n, fee, memo: id, maxTime: Math.floor(Date.now() / 1000) + 180 });
+    txid = tx.txid;
+    await kv.put(`tx:${id}`, txid);
+    const sent = await horizon("/transactions", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "tx=" + encodeURIComponent(tx.xdr) });
+    if (!sent.ok) throw new Error("Blockchain: " + JSON.stringify(sent.data?.extras?.result_codes || sent.data));
+  }
+  await pi(env, `/payments/${id}/complete`, "POST", { txid });
+  return txid;
 }
 
-function renderLegalPage(title, content) {
-  return `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${title} - ${SERVICE_NAME}</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; line-height: 1.8; }
-    main { max-width: 720px; margin: auto; background: #1e293b; border-radius: 18px; padding: 24px; border: 1px solid #334155; }
-    h1 { margin-top: 0; color: #38bdf8; }
-    a { color: #7dd3fc; text-decoration: none; font-weight: 700; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>${title}</h1>
-    <p>${content}</p>
-    <p><a href="/">العودة إلى ${SERVICE_NAME}</a></p>
-  </main>
-</body>
-</html>`;
-}
-
-function renderAppPage() {
-  return `<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${SERVICE_NAME}</title>
-  <script src="https://sdk.minepi.com/pi-sdk.js"></script>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0b1120; color: #f8fafc; margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px; }
-    .card { width: 100%; max-width: 480px; background: #111827; border: 1px solid #1f2937; border-radius: 20px; padding: 22px; display: grid; gap: 12px; }
-    h1 { margin: 0; font-size: 20px; color: #38bdf8; }
-    p { margin: 0; color: #94a3b8; font-size: 13px; }
-    button { padding: 12px 14px; border: 0; border-radius: 12px; font-weight: 700; cursor: pointer; font-size: 14px; }
-    .auth { background: #0284c7; color: #fff; }
-    .pay { background: #16a34a; color: #fff; }
-    pre { margin: 0; background: #030712; padding: 12px; border-radius: 12px; font-size: 12px; white-space: pre-wrap; word-break: break-word; color: #a7f3d0; }
-    .links { display: flex; gap: 14px; justify-content: center; font-size: 12.5px; }
-    .links a { color: #38bdf8; text-decoration: none; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <h1>${SERVICE_NAME}</h1>
-    <p>بوابة اختبار Pi Testnet (دعم U2A وA2U)</p>
-    <button class="auth" id="authBtn" type="button">تسجيل الدخول وربط UID</button>
-    <button class="pay" id="payBtn" type="button">دفع تجريبي ${TEST_AMOUNT} Test-Pi</button>
-    <pre id="log">الحالة: جاهز</pre>
-    <div class="links">
-      <a href="/privacy">الخصوصية</a>
-      <a href="/terms">الشروط</a>
-      <a href="/validation-key.txt">Validation Key</a>
-    </div>
-  </main>
-  <script>
-    const logEl = document.getElementById("log");
-    let session = null;
-    const setLog = (t) => { logEl.textContent = "الحالة: " + t; };
-
-    function initPi() {
-      if (!window.Pi) return setLog("Pi SDK غير متاح خارج Pi Browser.");
-      window.Pi.init({ version: "2.0", sandbox: true });
+async function claim(env, kv, accessToken) {
+  const me = await fetch(PI + "/me", { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!me.ok) return json({ error: "Login again" }, 401);
+  const { uid } = await me.json();
+  const count = async () => (await kv.list({ prefix: "a2u:" })).keys.length;
+  if (await kv.get(`a2u:${uid}`)) return json({ ok: true, already: true, recipients: await count() });
+  if (await count() >= MAX_RECIPIENTS) return json({ error: "Test limit reached" }, 403);
+  const open = (await pi(env, "/payments/incomplete_server_payments")).incomplete_server_payments || [];
+  let mine;
+  for (const p of open) {
+    if (p.user_uid === uid) mine = p;
+    else {
+      await send(env, kv, p);
+      await kv.put(`a2u:${p.user_uid}`, p.to_address);
     }
-
-    async function postJson(url, body) {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-      return data;
-    }
-
-    document.getElementById("authBtn").onclick = async () => {
-      initPi();
-      try {
-        session = await window.Pi.authenticate(["username", "payments"], async (payment) => {
-          if (payment?.identifier && payment?.transaction?.txid) {
-            await postJson("/api/payments/complete", {
-              paymentId: payment.identifier,
-              txid: payment.transaction.txid,
-              uid: session?.user?.uid,
-            });
-          }
-        });
-        const reg = await postJson("/register-uid", {
-          uid: session.user.uid,
-          username: session.user.username,
-        });
-        setLog("تم الربط @" + session.user.username + " | " + JSON.stringify(reg));
-      } catch (e) {
-        setLog("خطأ الربط: " + (e?.message || e));
-      }
-    };
-
-    document.getElementById("payBtn").onclick = async () => {
-      initPi();
-      if (!session?.user?.uid) return setLog("اربط الحساب أولاً.");
-      try {
-        await window.Pi.createPayment(
-          { amount: ${TEST_AMOUNT}, memo: "${SERVICE_NAME} test", metadata: { uid: session.user.uid } },
-          {
-            onReadyForServerApproval: (paymentId) => postJson("/api/payments/approve", { paymentId }),
-            onReadyForServerCompletion: async (paymentId, txid) => {
-              const out = await postJson("/api/payments/complete", { paymentId, txid, uid: session.user.uid });
-              setLog("اكتمل الدفع: " + JSON.stringify(out));
-            },
-            onCancel: () => setLog("تم إلغاء الدفع."),
-            onError: (e) => setLog("خطأ الدفع: " + (e?.message || e)),
-          }
-        );
-      } catch (e) {
-        setLog("تعذر بدء الدفع: " + (e?.message || e));
-      }
-    };
-
-    initPi();
-  </script>
-</body>
-</html>`;
+  }
+  const payment = mine || await pi(env, "/payments", "POST", { payment: { amount: AMOUNT, memo: "XTB testnet reward", metadata: { type: "a2u" }, uid } });
+  const txid = await send(env, kv, payment);
+  await kv.put(`a2u:${uid}`, payment.to_address);
+  return json({ ok: true, txid, recipients: await count() });
 }
+
+const legal = (title, text) => new Response(`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui;padding:24px;line-height:1.8"><h1>${title}</h1><p>${text}</p><a href="/">العودة</a>`, { headers: { "content-type": "text/html; charset=utf-8" } });
 
 export default {
   async fetch(request, env) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders(request) });
-    }
-
     const { pathname } = new URL(request.url);
-
+    const kv = env.PIONEERS_KV;
     try {
-      if (request.method === "GET" && pathname === "/") {
-        return htmlResponse(request, renderAppPage());
+      if (pathname === "/health") return json({ ok: true, hasApiKey: !!env.PI_API_KEY, hasWalletSeed: !!env.WALLET_PRIVATE_SEED, hasKv: !!kv });
+      if (pathname === "/privacy") return legal("سياسة الخصوصية", "نستخدم معرّف المستخدم وعنوان المحفظة وبيانات المعاملات التجريبية لاختبار Pi Testnet فقط، ولا نطلب عبارة الاسترداد.");
+      if (pathname === "/terms") return legal("شروط الاستخدام", "تطبيق مخصص للاختبار على شبكة Pi Testnet. عملات Test-Pi بلا قيمة.");
+      if (request.method !== "POST") return env.ASSETS.fetch(request);
+      const body = await request.json().catch(() => ({}));
+      if (pathname === "/register-uid") {
+        if (!body.uid) return json({ error: "uid is required" }, 400);
+        await kv.put(`uid:${body.uid}`, JSON.stringify({ uid: body.uid, username: body.username }));
+        return json({ ok: true });
       }
-
-      if (
-        request.method === "GET" &&
-        (pathname === "/validation-key.txt" || pathname === "/.well-known/validation-key.txt")
-      ) {
-        return textResponse(request, VALIDATION_KEY);
+      if (pathname === "/api/a2u/claim") return await claim(env, kv, body.accessToken);
+      const m = pathname.match(/^\/api\/payments\/(approve|complete)$/);
+      if (m && /^[\w-]+$/.test(body.paymentId || "")) {
+        await pi(env, `/payments/${body.paymentId}/${m[1]}`, "POST", m[1] === "complete" ? { txid: body.txid } : undefined);
+        return json({ ok: true });
       }
-
-      if (request.method === "GET" && pathname === "/privacy") {
-        return htmlResponse(
-          request,
-          renderLegalPage(
-            "سياسة الخصوصية",
-            "يستخدم تطبيق XTB.testnet معرّف المستخدم (UID) وبيانات المعاملات التجريبية فقط لاختبار التكامل مع Pi Testnet، ولا يطلب عبارة الاسترداد (Passphrase)."
-          )
-        );
-      }
-
-      if (request.method === "GET" && pathname === "/terms") {
-        return htmlResponse(
-          request,
-          renderLegalPage(
-            "شروط الاستخدام",
-            "تطبيق XTB.testnet مخصص لأغراض الاختبار والتطوير على شبكة Pi Testnet."
-          )
-        );
-      }
-
-      if (request.method === "POST" && pathname === "/register-uid") {
-        const body = await request.json().catch(() => ({}));
-        const uid = String(body.uid || "").trim();
-        const username = String(body.username || "").trim();
-        if (!uid) return jsonResponse(request, { error: "uid is required" }, 400);
-
-        const record = { uid, username, updatedAt: new Date().toISOString() };
-        await saveKvRecord(env, `user:${uid}`, record);
-        return jsonResponse(request, { ok: true, ...record });
-      }
-
-      if (request.method === "POST" && pathname === "/api/payments/approve") {
-        const body = await request.json().catch(() => ({}));
-        const paymentId = String(body.paymentId || "").trim();
-        if (!paymentId) return jsonResponse(request, { error: "paymentId is required" }, 400);
-
-        const piRes = await callPiApi(env, `/payments/${paymentId}/approve`, "POST");
-        if (!piRes.ok) return jsonResponse(request, { error: "approve failed", details: piRes.data }, piRes.status);
-        return jsonResponse(request, { ok: true, paymentId, pi: piRes.data });
-      }
-
-      if (request.method === "POST" && pathname === "/api/payments/complete") {
-        const body = await request.json().catch(() => ({}));
-        const paymentId = String(body.paymentId || "").trim();
-        const txid = String(body.txid || "").trim();
-        if (!paymentId || !txid) {
-          return jsonResponse(request, { error: "paymentId and txid are required" }, 400);
-        }
-
-        const piRes = await callPiApi(env, `/payments/${paymentId}/complete`, "POST", { txid });
-        if (!piRes.ok) return jsonResponse(request, { error: "complete failed", details: piRes.data }, piRes.status);
-
-        const record = { paymentId, txid, uid: body.uid || "", completedAt: new Date().toISOString() };
-        await saveKvRecord(env, `payment:${paymentId}`, record);
-        return jsonResponse(request, { ok: true, ...record });
-      }
-
-      if (request.method === "POST" && pathname === "/api/payments/a2u") {
-        const adminKey = request.headers.get("X-Admin-Key") || "";
-        if (!env.ADMIN_SECRET || adminKey !== env.ADMIN_SECRET) {
-          return jsonResponse(request, { error: "Unauthorized" }, 401);
-        }
-        const body = await request.json().catch(() => ({}));
-        const uid = String(body.uid || "").trim();
-        const amount = Number(body.amount || TEST_AMOUNT);
-        const memo = String(body.memo || `${SERVICE_NAME} A2U`).trim();
-        if (!uid) return jsonResponse(request, { error: "uid is required" }, 400);
-
-        const piRes = await callPiApi(env, "/payments", "POST", {
-          payment: { amount, memo, metadata: { uid, type: "a2u", service: SERVICE_NAME }, uid },
-        });
-        if (!piRes.ok) return jsonResponse(request, { error: "a2u failed", details: piRes.data }, piRes.status);
-        return jsonResponse(request, { ok: true, pi: piRes.data });
-      }
-
-      return jsonResponse(request, { error: "Not found" }, 404);
-    } catch (err) {
-      return jsonResponse(request, { error: err?.message || "Internal error" }, 500);
+      return json({ error: "Not found" }, 404);
+    } catch (e) {
+      return json({ error: e.message }, 500);
     }
-  },
+  }
 };
